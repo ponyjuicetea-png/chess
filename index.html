@@ -7,6 +7,19 @@
   </head>
   <body>
     <div id="root"></div>
-    <script type="module" src="/src/main.jsx"></script>
+    <script type="module">
+      const isGitHubPages = window.location.hostname.endsWith(".github.io");
+      const isDocsPage = window.location.pathname.includes("/docs/");
+      const disableDocsRedirect = "%VITE_DISABLE_DOCS_REDIRECT%" === "true";
+
+      if (isGitHubPages && !isDocsPage && !disableDocsRedirect) {
+        const basePath = window.location.pathname.endsWith("/")
+          ? window.location.pathname
+          : window.location.pathname.replace(/[^/]*$/, "");
+        window.location.replace(`${window.location.origin}${basePath}docs/${window.location.search}${window.location.hash}`);
+      } else {
+        import("/src/main.jsx");
+      }
+    </script>
   </body>
 </html>
