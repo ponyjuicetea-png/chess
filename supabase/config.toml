@@ -1,0 +1,4 @@
+project_id = "wooden-xiangqi"
+
+[functions.validate-move]
+verify_jwt = true
