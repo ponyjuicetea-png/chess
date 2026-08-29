@@ -38,6 +38,25 @@ export async function signInWithEmail(email) {
   if (error) throw error;
 }
 
+export async function signInAnonymously() {
+  const client = requireSupabase();
+  const { data, error } = await client.auth.signInAnonymously({
+    options: {
+      data: {
+        app: "wooden-xiangqi"
+      }
+    }
+  });
+  if (error) throw error;
+  return data.session;
+}
+
+export async function ensureGuestSession() {
+  const session = await getCurrentSession();
+  if (session) return session;
+  return signInAnonymously();
+}
+
 export async function signOut() {
   const client = requireSupabase();
   const { error } = await client.auth.signOut();

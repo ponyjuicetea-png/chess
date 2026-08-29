@@ -1,4 +1,7 @@
 project_id = "wooden-xiangqi"
 
+[auth]
+enable_anonymous_sign_ins = true
+
 [functions.validate-move]
 verify_jwt = true

@@ -5,8 +5,8 @@ import {
   Copy,
   Cpu,
   Flame,
-  LogIn,
   LogOut,
+  RefreshCw,
   RotateCcw,
   ShieldCheck,
   Swords,
@@ -27,13 +27,12 @@ import {
 import { createPikafishEngine } from "./lib/pikafishEngine";
 import {
   createOnlineGame,
-  getCurrentSession,
+  ensureGuestSession,
   hasSupabaseConfig,
   invokeValidateMove,
   joinOnlineGame,
   onAuthChange,
   recordOnlineMove,
-  signInWithEmail,
   signOut,
   subscribeToGameMoves
 } from "./lib/supabaseClient";
@@ -50,6 +49,28 @@ function makeId() {
 
 function cx(...parts) {
   return parts.filter(Boolean).join(" ");
+}
+
+function getRoomFromUrl() {
+  return new URLSearchParams(window.location.search).get("room")?.trim() ?? "";
+}
+
+function buildInviteUrl(roomId) {
+  const url = new URL(window.location.href);
+  url.searchParams.set("room", roomId);
+  return url.toString();
+}
+
+function putRoomInUrl(roomId) {
+  const url = new URL(window.location.href);
+  url.searchParams.set("room", roomId);
+  window.history.replaceState({}, "", url);
+}
+
+function clearRoomFromUrl() {
+  const url = new URL(window.location.href);
+  url.searchParams.delete("room");
+  window.history.replaceState({}, "", url);
 }
 
 function statusLabel(status, turn) {
@@ -71,14 +92,15 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState(hasSupabaseConfig ? "Edge Function 驗證" : "本機驗證");
   const [session, setSession] = useState(null);
-  const [email, setEmail] = useState("");
+  const [authStatus, setAuthStatus] = useState(hasSupabaseConfig ? "connecting" : "offline");
   const [gameId, setGameId] = useState("");
-  const [joinId, setJoinId] = useState("");
+  const [joinId, setJoinId] = useState(() => getRoomFromUrl());
   const [playerColor, setPlayerColor] = useState("red");
   const [engineState, setEngineState] = useState("本機 AI");
 
   const engineRef = useRef(null);
   const aiThinkingRef = useRef(false);
+  const autoJoinAttemptedRef = useRef(false);
 
   const status = useMemo(() => getGameStatus(board, turn), [board, turn]);
   const selectedKey = selected ? squareKey(selected) : "";
@@ -86,18 +108,44 @@ export default function App() {
   const isAiTurn = mode === "ai" && turn === "black" && !status.winner;
   const isOnlineTurn =
     mode !== "online" || (Boolean(gameId) && Boolean(session?.user?.id) && playerColor === turn);
+  const authLabel = !hasSupabaseConfig
+    ? "Supabase 未設定"
+    : authStatus === "ready"
+      ? session?.user?.email || "訪客玩家"
+      : authStatus === "connecting"
+        ? "訪客連線中"
+        : "訪客連線失敗";
 
   useEffect(() => {
     let mounted = true;
 
-    getCurrentSession()
+    if (!hasSupabaseConfig) {
+      setAuthStatus("offline");
+      return () => {
+        mounted = false;
+      };
+    }
+
+    ensureGuestSession()
       .then((currentSession) => {
-        if (mounted) setSession(currentSession);
+        if (!mounted) return;
+        setSession(currentSession);
+        setAuthStatus("ready");
+        setNotice("訪客連線已準備");
       })
-      .catch((error) => setNotice(error.message));
+      .catch((error) => {
+        if (!mounted) return;
+        setAuthStatus("blocked");
+        setNotice(
+          error.message?.includes("Anonymous") || error.message?.includes("anonymous")
+            ? "請在 Supabase 開啟 Anonymous Sign-Ins"
+            : error.message
+        );
+      });
 
     const unsubscribe = onAuthChange((nextSession) => {
       setSession(nextSession);
+      if (nextSession) setAuthStatus("ready");
     });
 
     return () => {
@@ -137,6 +185,16 @@ export default function App() {
       }
     });
   }, [gameId, mode, session?.user?.id]);
+
+  useEffect(() => {
+    const roomFromUrl = getRoomFromUrl();
+    if (!roomFromUrl || gameId || authStatus !== "ready" || !session?.user?.id || autoJoinAttemptedRef.current) return;
+
+    autoJoinAttemptedRef.current = true;
+    setMode("online");
+    setJoinId(roomFromUrl);
+    void joinOnlineRoom(roomFromUrl);
+  }, [authStatus, gameId, session?.user?.id]);
 
   useEffect(() => {
     if (!isAiTurn || aiThinkingRef.current) return undefined;
@@ -181,6 +239,7 @@ export default function App() {
     if (nextMode !== "online") {
       setGameId("");
       setJoinId("");
+      clearRoomFromUrl();
     }
     setNotice(hasSupabaseConfig ? "Edge Function 驗證" : "本機驗證");
   }
@@ -307,15 +366,28 @@ export default function App() {
     setLegalMoves([]);
   }
 
-  async function handleLogin(event) {
-    event.preventDefault();
-    if (!email.trim()) return;
+  async function reconnectGuest() {
+    if (!hasSupabaseConfig) {
+      setNotice("Supabase 尚未設定");
+      return null;
+    }
 
+    setAuthStatus("connecting");
     try {
-      await signInWithEmail(email.trim());
-      setNotice("登入信已寄出");
+      const nextSession = await ensureGuestSession();
+      setSession(nextSession);
+      setAuthStatus("ready");
+      setNotice("訪客連線已準備");
+      return nextSession;
     } catch (error) {
-      setNotice(error.message ?? String(error));
+      setAuthStatus("blocked");
+      const message = error.message ?? String(error);
+      setNotice(
+        message.includes("Anonymous") || message.includes("anonymous")
+          ? "請在 Supabase 開啟 Anonymous Sign-Ins"
+          : message
+      );
+      return null;
     }
   }
 
@@ -324,17 +396,17 @@ export default function App() {
       setNotice("Supabase 尚未設定");
       return;
     }
-    if (!session?.user?.id) {
-      setNotice("需要先登入");
-      return;
-    }
+
+    const activeSession = session?.user?.id ? session : await reconnectGuest();
+    if (!activeSession?.user?.id) return;
 
     const freshBoard = createInitialBoard();
     setBusy(true);
     try {
-      const game = await createOnlineGame({ ownerId: session.user.id, board: freshBoard });
+      const game = await createOnlineGame({ ownerId: activeSession.user.id, board: freshBoard });
       setMode("online");
       setGameId(game.id);
+      putRoomInUrl(game.id);
       setPlayerColor("red");
       setBoard(game.board ?? freshBoard);
       setTurn(game.turn ?? "red");
@@ -348,25 +420,23 @@ export default function App() {
     }
   }
 
-  async function handleJoinRoom(event) {
-    event.preventDefault();
-    if (!joinId.trim()) return;
-
+  async function joinOnlineRoom(roomId) {
     if (!hasSupabaseConfig) {
       setNotice("Supabase 尚未設定");
       return;
     }
-    if (!session?.user?.id) {
-      setNotice("需要先登入");
-      return;
-    }
+    if (!roomId.trim()) return;
+
+    const activeSession = session?.user?.id ? session : await reconnectGuest();
+    if (!activeSession?.user?.id) return;
 
     setBusy(true);
     try {
-      const game = await joinOnlineGame(joinId.trim(), session.user.id);
+      const game = await joinOnlineGame(roomId.trim(), activeSession.user.id);
       setMode("online");
       setGameId(game.id);
-      setPlayerColor(game.host_id === session.user.id ? "red" : "black");
+      putRoomInUrl(game.id);
+      setPlayerColor(game.host_id === activeSession.user.id ? "red" : "black");
       setBoard(game.board);
       setTurn(game.turn);
       setCapturedPieces([]);
@@ -379,10 +449,15 @@ export default function App() {
     }
   }
 
+  async function handleJoinRoom(event) {
+    event.preventDefault();
+    await joinOnlineRoom(joinId);
+  }
+
   function copyRoomId() {
     if (!gameId) return;
-    void navigator.clipboard?.writeText(gameId);
-    setNotice("房號已複製");
+    void navigator.clipboard?.writeText(buildInviteUrl(gameId));
+    setNotice("邀請連結已複製");
   }
 
   return (
@@ -457,31 +532,32 @@ export default function App() {
               )}
             </div>
 
-            {session ? (
-              <div className="auth-row">
-                <span>{session.user.email}</span>
-                <button className="icon-button" type="button" onClick={() => void signOut()} title="登出">
+            <div className="auth-row">
+              <span>{authLabel}</span>
+              {session ? (
+                <button className="icon-button" type="button" onClick={() => void signOut()} title="換一個訪客">
                   <LogOut size={18} />
                 </button>
-              </div>
-            ) : (
-              <form className="auth-form" onSubmit={handleLogin}>
-                <input
-                  type="email"
-                  value={email}
-                  onChange={(event) => setEmail(event.target.value)}
-                  placeholder="email@example.com"
-                  disabled={!hasSupabaseConfig}
-                />
-                <button className="primary-button" type="submit" disabled={!hasSupabaseConfig || busy}>
-                  <LogIn size={17} />
-                  登入
+              ) : (
+                <button
+                  className="icon-button"
+                  type="button"
+                  onClick={() => void reconnectGuest()}
+                  disabled={!hasSupabaseConfig || authStatus === "connecting"}
+                  title="重新連線"
+                >
+                  <RefreshCw size={18} />
                 </button>
-              </form>
-            )}
+              )}
+            </div>
 
             <div className="room-actions">
-              <button className="primary-button" type="button" onClick={handleCreateRoom} disabled={busy}>
+              <button
+                className="primary-button"
+                type="button"
+                onClick={handleCreateRoom}
+                disabled={busy || !hasSupabaseConfig || authStatus === "blocked"}
+              >
                 <Swords size={17} />
                 建立房間
               </button>
@@ -490,9 +566,13 @@ export default function App() {
                   value={joinId}
                   onChange={(event) => setJoinId(event.target.value)}
                   placeholder="房間 UUID"
-                  disabled={!hasSupabaseConfig}
+                  disabled={!hasSupabaseConfig || authStatus === "blocked"}
                 />
-                <button type="submit" className="ghost-button" disabled={busy || !hasSupabaseConfig}>
+                <button
+                  type="submit"
+                  className="ghost-button"
+                  disabled={busy || !hasSupabaseConfig || authStatus === "blocked"}
+                >
                   加入
                 </button>
               </form>

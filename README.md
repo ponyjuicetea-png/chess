@@ -4,11 +4,11 @@ React + Supabase 的象棋遊戲雛形，包含木質棋子、吃子火焰、兵
 
 ## 本機啟動
 
-目前這台環境沒有偵測到 `npm`。安裝 Node.js LTS 後，在專案根目錄執行：
+安裝 Node.js LTS 後，在專案根目錄執行：
 
 ```bash
 npm install
-npm run dev
+npm start
 ```
 
 複製 `.env.example` 成 `.env.local`，填入 Supabase 專案資訊：
@@ -40,7 +40,15 @@ supabase db push
 supabase functions deploy validate-move
 ```
 
-連線模式會使用 Auth、`games`、`moves`、Realtime，走棋驗證會先呼叫 `validate-move`。
+連線模式會自動建立匿名訪客身份，不需要玩家輸入 email。建立房間後複製邀請連結，另一位玩家點連結會自動加入房間。
+
+多人連線要能用，Supabase Dashboard 必須確認：
+
+1. Authentication > Sign In / Providers 開啟 Anonymous Sign-Ins。
+2. `games` 和 `moves` 表已建立。
+3. `moves` 表已加入 Realtime publication。
+4. `validate-move` Edge Function 已部署。
+5. GitHub Actions 已設定 `VITE_SUPABASE_URL` 和 `VITE_SUPABASE_ANON_KEY`。
 
 ## Pikafish WASM
 
