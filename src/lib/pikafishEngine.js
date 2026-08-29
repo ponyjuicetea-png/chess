@@ -1,7 +1,9 @@
 import { boardToFen, pickFallbackAiMove, uciToMove, validateMove } from "./xiangqi";
 
 const DEFAULT_DEPTH = 7;
-const DEFAULT_WORKER_URL = import.meta.env.VITE_PIKAFISH_WORKER_URL || "/pikafish/pikafish.js";
+const DEFAULT_WORKER_URL =
+  import.meta.env.VITE_PIKAFISH_WORKER_URL ||
+  new URL(`${import.meta.env.BASE_URL}pikafish/pikafish.js`, window.location.href).toString();
 
 export function createPikafishEngine(options = {}) {
   return new PikafishEngine(options);
